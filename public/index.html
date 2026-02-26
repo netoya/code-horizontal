@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Cascade POC</title>
+    <style>
+      body {
+        display: flex;
+        font-family: monospace;
+        margin: 0;
+      }
+
+      #left,
+      #right {
+        width: 50%;
+        padding: 20px;
+        overflow: auto;
+        height: 100vh;
+        box-sizing: border-box;
+      }
+
+      #left {
+        background: #111;
+        color: #0f0;
+      }
+
+      #right {
+        background: #1e1e1e;
+        color: #fff;
+      }
+
+      pre {
+        background: #222;
+        padding: 10px;
+        margin-bottom: 20px;
+        white-space: pre-wrap;
+      }
+
+      h3 {
+        margin-top: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="left">
+      <h3>Main File</h3>
+      <pre id="mainCode"></pre>
+    </div>
+
+    <div id="right">
+      <h3>Related Functions</h3>
+      <div id="functions"></div>
+    </div>
+
+    <script>
+      const ws = new WebSocket("ws://localhost:3000");
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+
+        document.getElementById("mainCode").textContent = data.mainFile.code;
+
+        const container = document.getElementById("functions");
+        container.innerHTML = "";
+
+        const allFunctions = [
+          ...data.internalFunctions,
+          ...data.externalFunctions,
+        ];
+
+        allFunctions.forEach((fn) => {
+          const block = document.createElement("pre");
+          block.textContent = fn.code;
+          container.appendChild(block);
+        });
+      };
+    </script>
+  </body>
+</html>
