@@ -85,26 +85,51 @@ function analyzeWithRelatedFiles() {
 
     const used = [];
     const seen = new Set();
+    const checker = project.getTypeChecker();
     const identifiers = body.getDescendantsOfKind(SyntaxKind.Identifier);
 
     identifiers.forEach((id) => {
-      const symbol = id.getSymbol();
+      let symbol = id.getSymbol();
       if (!symbol) return;
+      if (symbol.isAlias && symbol.isAlias()) {
+        const aliased = symbol.getAliasedSymbol();
+        if (aliased) symbol = aliased;
+      }
       const declarations = symbol.getDeclarations();
       declarations.forEach((decl) => {
-        if (!Node.isFunctionDeclaration(decl)) return;
-        if (decl === fn) return;
-        const declFile = decl.getSourceFile().getFilePath();
-        const declName = decl.getName() || "anonymous";
-        const key = `${declFile}:${declName}:${decl.getStartLineNumber()}`;
+        let target = null;
+        let name = "anonymous";
+
+        if (Node.isFunctionDeclaration(decl)) {
+          target = decl;
+          name = decl.getName() || "anonymous";
+        } else if (Node.isMethodDeclaration(decl)) {
+          target = decl;
+          name = decl.getName() || "anonymous";
+        } else if (Node.isVariableDeclaration(decl)) {
+          const init = decl.getInitializer();
+          if (
+            init &&
+            (Node.isArrowFunction(init) || Node.isFunctionExpression(init))
+          ) {
+            target = decl;
+            name = decl.getName() || "anonymous";
+          }
+        }
+
+        if (!target) return;
+        if (target === fn) return;
+        const declFile = target.getSourceFile().getFilePath();
+        const declName = name;
+        const key = `${declFile}:${declName}:${target.getStartLineNumber()}`;
         if (seen.has(key)) return;
         seen.add(key);
         used.push({
           name: declName,
           file: declFile,
-          code: decl.getText(),
-          startLine: decl.getStartLineNumber(),
-          endLine: decl.getEndLineNumber(),
+          code: target.getText(),
+          startLine: target.getStartLineNumber(),
+          endLine: target.getEndLineNumber(),
         });
       });
     });
