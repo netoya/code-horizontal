@@ -59,6 +59,16 @@
         white-space: pre;
       }
 
+      .code-block {
+        width: 100%;
+        min-height: 180px;
+        height: 220px;
+        border: 1px solid #333;
+        margin-bottom: 20px;
+        box-sizing: border-box;
+        padding: 0;
+      }
+
       .breadcrumb {
         font-size: 12px;
         color: #9aa0a6;
@@ -87,29 +97,16 @@
       <div id="detailsContent"></div>
     </div>
 
+    <script src="/monaco/vs/loader.js"></script>
     <script>
       const ws = new WebSocket("ws://localhost:3000");
       let lastData = null;
       let selectedId = null;
-
-      function renderCodeTextarea(
-        text,
-        filename,
-        startLine,
-        endLine,
-        fnName,
-        readOnly = false,
-      ) {
-        const el = document.createElement("textarea");
-        el.className = "code-block";
-        el.readOnly = readOnly;
-        el.value = text || "";
-        if (filename) el.dataset.filename = filename;
-        if (Number.isInteger(startLine)) el.dataset.startLine = startLine;
-        if (Number.isInteger(endLine)) el.dataset.endLine = endLine;
-        if (fnName) el.dataset.fnName = fnName;
-        return el;
-      }
+      let currentEditors = [];
+      let activeEditor = null;
+      const editorMeta = new WeakMap();
+      let monacoReady = false;
+      let pendingData = null;
 
       function renderBreadcrumb(filename, fnName, startLine, endLine) {
         const el = document.createElement("div");
@@ -126,6 +123,15 @@
         return el;
       }
 
+      function getLanguageFromFilename(filename) {
+        if (!filename) return "typescript";
+        if (filename.endsWith(".tsx")) return "typescript";
+        if (filename.endsWith(".ts")) return "typescript";
+        if (filename.endsWith(".jsx")) return "javascript";
+        if (filename.endsWith(".js")) return "javascript";
+        return "plaintext";
+      }
+
       function renderCodeBlock(
         text,
         filename,
@@ -138,9 +144,31 @@
         wrapper.appendChild(
           renderBreadcrumb(filename, fnName, startLine, endLine),
         );
-        wrapper.appendChild(
-          renderCodeTextarea(text, filename, startLine, endLine, fnName, readOnly),
-        );
+        const editorEl = document.createElement("div");
+        editorEl.className = "code-block";
+        wrapper.appendChild(editorEl);
+
+        const editor = monaco.editor.create(editorEl, {
+          value: text || "",
+          language: getLanguageFromFilename(filename),
+          theme: "vs-dark",
+          readOnly,
+          automaticLayout: true,
+          minimap: { enabled: false },
+        });
+
+        currentEditors.push(editor);
+        editorMeta.set(editor, {
+          filename: filename || "",
+          startLine: Number.isInteger(startLine) ? startLine : null,
+          endLine: Number.isInteger(endLine) ? endLine : null,
+          fnName: fnName || "",
+        });
+
+        editor.onDidFocusEditorText(() => {
+          activeEditor = editor;
+        });
+
         return wrapper;
       }
 
@@ -166,45 +194,71 @@
         const isSave =
           (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s";
         if (!isSave) return;
+        if (!activeEditor) return;
 
-        const active = document.activeElement;
-        if (active && active.tagName === "TEXTAREA") {
-          event.preventDefault();
-          const filename = active.dataset.filename || "";
-          if (!filename) return;
-          const startLine = active.dataset.startLine
-            ? Number(active.dataset.startLine)
-            : undefined;
-          const endLine = active.dataset.endLine
-            ? Number(active.dataset.endLine)
-            : undefined;
-          saveToServer(filename, active.value || "", startLine, endLine).catch(
-            (err) => {
-              console.error(err);
-              alert(err.message);
-            },
-          );
-        }
+        event.preventDefault();
+        const meta = editorMeta.get(activeEditor);
+        if (!meta || !meta.filename) return;
+        saveToServer(
+          meta.filename,
+          activeEditor.getValue() || "",
+          meta.startLine ?? undefined,
+          meta.endLine ?? undefined,
+        ).catch((err) => {
+          console.error(err);
+          alert(err.message);
+        });
       });
 
-      ws.onmessage = (event) => {
-        const data = JSON.parse(event.data);
+      function disposeEditors() {
+        currentEditors.forEach((ed) => ed.dispose());
+        currentEditors = [];
+      }
+
+      function captureActiveEditorState() {
+        if (!activeEditor) return null;
+        const meta = editorMeta.get(activeEditor);
+        if (!meta) return null;
+        return {
+          ...meta,
+          selection: activeEditor.getSelection(),
+          scrollTop: activeEditor.getScrollTop(),
+        };
+      }
+
+      function findEditorByState(state) {
+        if (!state) return null;
+        const exact = currentEditors.find((ed) => {
+          const meta = editorMeta.get(ed);
+          return (
+            meta &&
+            meta.filename === state.filename &&
+            meta.startLine === state.startLine &&
+            meta.endLine === state.endLine
+          );
+        });
+        if (exact) return exact;
+        const byName = currentEditors.find((ed) => {
+          const meta = editorMeta.get(ed);
+          return (
+            meta &&
+            meta.filename === state.filename &&
+            meta.fnName === state.fnName
+          );
+        });
+        if (byName) return byName;
+        return currentEditors.find((ed) => {
+          const meta = editorMeta.get(ed);
+          return meta && meta.filename === state.filename;
+        });
+      }
+
+      function renderPayload(data) {
         lastData = data;
-        const active = document.activeElement;
-        const activeState =
-          active && active.tagName === "TEXTAREA"
-            ? {
-                filename: active.dataset.filename || "",
-                startLine: active.dataset.startLine || "",
-                endLine: active.dataset.endLine || "",
-                fnName: active.dataset.fnName || "",
-                selectionStart: active.selectionStart,
-                selectionEnd: active.selectionEnd,
-                scrollTop: active.scrollTop,
-              }
-            : null;
+        const activeState = captureActiveEditorState();
 
         const mainCode = document.getElementById("mainCode");
+        disposeEditors();
         mainCode.innerHTML = "";
         mainCode.appendChild(
           renderCodeBlock(data.mainFile.code || "", data.mainFile.path),
@@ -239,32 +293,28 @@
           renderRelatedFunctions(selectedId);
         }
 
-        if (activeState && activeState.filename) {
-          const byRangeSelector = `textarea[data-filename="${CSS.escape(
-            activeState.filename,
-          )}"][data-start-line="${CSS.escape(
-            activeState.startLine,
-          )}"][data-end-line="${CSS.escape(activeState.endLine)}"]`;
-          const byNameSelector = activeState.fnName
-            ? `textarea[data-filename="${CSS.escape(
-                activeState.filename,
-              )}"][data-fn-name="${CSS.escape(activeState.fnName)}"]`
-            : "";
-          const byFileSelector = `textarea[data-filename="${CSS.escape(
-            activeState.filename,
-          )}"]`;
-
-          const restored =
-            document.querySelector(byRangeSelector) ||
-            (byNameSelector ? document.querySelector(byNameSelector) : null) ||
-            document.querySelector(byFileSelector);
+        if (activeState) {
+          const restored = findEditorByState(activeState);
           if (restored) {
             restored.focus();
-            restored.selectionStart = activeState.selectionStart;
-            restored.selectionEnd = activeState.selectionEnd;
-            restored.scrollTop = activeState.scrollTop;
+            if (activeState.selection) {
+              restored.setSelection(activeState.selection);
+            }
+            if (typeof activeState.scrollTop === "number") {
+              restored.setScrollTop(activeState.scrollTop);
+            }
+            activeEditor = restored;
           }
         }
+      }
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (!monacoReady) {
+          pendingData = data;
+          return;
+        }
+        renderPayload(data);
       };
 
       function renderRelatedFunctions(selectedRootId) {
@@ -299,6 +349,15 @@
           );
         });
       }
+
+      window.require.config({ paths: { vs: "/monaco/vs" } });
+      window.require(["vs/editor/editor.main"], () => {
+        monacoReady = true;
+        if (pendingData) {
+          renderPayload(pendingData);
+          pendingData = null;
+        }
+      });
     </script>
   </body>
 </html>

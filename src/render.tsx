@@ -1,5 +1,5 @@
 import { Card } from "./components/Card";
 
 export function render(monto) {
-  return <Card title="Total" description={monto} />;
+  return <Card title="Totals" description={monto} />;
 }

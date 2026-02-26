@@ -18,6 +18,7 @@ import { runAnalysis } from "./analysis/index.js";
 const app = express();
 app.use(express.json({ limit: "2mb" }));
 app.use(express.static("public"));
+app.use("/monaco", express.static("node_modules/monaco-editor/min"));
 
 const server = app.listen(3000, () => {
   console.log("Server running on http://localhost:3000");
