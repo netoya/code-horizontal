@@ -1,7 +1,7 @@
 import express from "express";
 import { WebSocketServer } from "ws";
 import chokidar from "chokidar";
-import { Project, SyntaxKind, Node } from "ts-morph";
+import { Project, SyntaxKind, Node, ts } from "ts-morph";
 import path from "path";
 import fs from "fs";
 
@@ -15,12 +15,29 @@ const server = app.listen(3000, () => {
 
 const wss = new WebSocketServer({ server });
 
-// TS Project
-const project = new Project({
-  tsConfigFilePath: undefined,
-});
+const TS_CONFIG_PATH = path.resolve("tsconfig.json");
+const HAS_TSCONFIG = fs.existsSync(TS_CONFIG_PATH);
 
-const SRC_FILE = path.resolve("src/index.ts");
+// TS Project
+const project = new Project(
+  HAS_TSCONFIG
+    ? { tsConfigFilePath: TS_CONFIG_PATH }
+    : {
+        tsConfigFilePath: undefined,
+        compilerOptions: {
+          jsx: ts.JsxEmit.Preserve,
+          moduleResolution: ts.ModuleResolutionKind.NodeJs,
+        },
+      },
+);
+
+function getEntryFile() {
+  const tsx = path.resolve("src/index.tsx");
+  if (fs.existsSync(tsx)) return tsx;
+  return path.resolve("src/index.ts");
+}
+
+const SRC_FILE = getEntryFile();
 const SCRIPT_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 const ALLOWED_PATH_SEGMENTS = ["/src/"];
 const INCLUDE_CODE = true;
@@ -118,6 +135,17 @@ function analyzeWithRelatedFiles() {
     const id = makeFunctionId(filePath, startLine, name);
 
     if (!nodes[id]) {
+      let codeText = null;
+      if (INCLUDE_CODE) {
+        if (Node.isVariableDeclaration(decl)) {
+          const parent = decl.getVariableStatement
+            ? decl.getVariableStatement()
+            : null;
+          codeText = parent ? parent.getText() : decl.getText();
+        } else {
+          codeText = decl.getText();
+        }
+      }
       nodes[id] = {
         id,
         name,
@@ -125,7 +153,7 @@ function analyzeWithRelatedFiles() {
         startLine,
         endLine,
         kind,
-        ...(INCLUDE_CODE ? { code: decl.getText() } : {}),
+        ...(INCLUDE_CODE ? { code: codeText || "" } : {}),
       };
     }
 
@@ -160,6 +188,19 @@ function analyzeWithRelatedFiles() {
     const body = fnDecl.getBody();
     if (!body) return [];
     const calls = body.getDescendantsOfKind(SyntaxKind.CallExpression);
+    const jsxOpenings = body.getDescendantsOfKind(
+      SyntaxKind.JsxSelfClosingElement,
+    );
+    const jsxElements = body.getDescendantsOfKind(SyntaxKind.JsxOpeningElement);
+
+    function resolveSymbolToTargets(symbol) {
+      if (!symbol) return [];
+      if (symbol.isAlias && symbol.isAlias()) {
+        const aliased = symbol.getAliasedSymbol();
+        if (aliased) symbol = aliased;
+      }
+      return symbol.getDeclarations();
+    }
 
     calls.forEach((callExpr) => {
       const sig = checker.getResolvedSignature(callExpr);
@@ -186,6 +227,29 @@ function analyzeWithRelatedFiles() {
         const toId = addNodeFromDeclaration(target);
         if (toId) addEdge(fromId, toId);
       });
+    });
+
+    function handleJsxTagName(tagName) {
+      if (!tagName) return;
+      // Only consider identifiers (Component), not intrinsic tags (div)
+      if (!Node.isIdentifier(tagName)) return;
+      const text = tagName.getText();
+      if (!text || text[0] !== text[0].toUpperCase()) return;
+      const symbol = tagName.getSymbol();
+      const declarations = resolveSymbolToTargets(symbol);
+      declarations.forEach((decl) => {
+        const target = resolveDeclarationFromNode(decl);
+        const toId = addNodeFromDeclaration(target);
+        if (toId) addEdge(fromId, toId);
+      });
+    }
+
+    jsxOpenings.forEach((jsx) => {
+      handleJsxTagName(jsx.getTagNameNode());
+    });
+
+    jsxElements.forEach((jsx) => {
+      handleJsxTagName(jsx.getTagNameNode());
     });
   }
 
