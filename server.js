@@ -22,6 +22,8 @@ const project = new Project({
 
 const SRC_FILE = path.resolve("src/index.ts");
 const SCRIPT_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+const ALLOWED_PATH_SEGMENTS = ["/src/"];
+const INCLUDE_CODE = true;
 
 function resolveLocalImport(fromFile, modulePath) {
   if (!modulePath.startsWith(".")) return null;
@@ -78,84 +80,126 @@ function analyzeWithRelatedFiles() {
   const sourceFile = project.getSourceFile(SRC_FILE);
 
   const mainCode = sourceFile ? sourceFile.getFullText() : "";
+  const nodes = {};
+  const edges = [];
+  const edgeSeen = new Set();
+  const checker = project.getTypeChecker();
 
-  function collectUsedFunctions(fn) {
-    const body = fn.getBody();
+  function makeFunctionId(filePath, startLine, name) {
+    const safeName = name || "anonymous";
+    return `${filePath}#L${startLine}:${safeName}`;
+  }
+
+  function isAllowedPath(filePath) {
+    return ALLOWED_PATH_SEGMENTS.some((seg) => filePath.includes(seg));
+  }
+
+  function getKindFromDeclaration(decl) {
+    if (Node.isFunctionDeclaration(decl)) return "function";
+    if (Node.isMethodDeclaration(decl)) return "method";
+    if (Node.isVariableDeclaration(decl)) {
+      const init = decl.getInitializer();
+      if (Node.isArrowFunction(init)) return "arrow";
+      if (Node.isFunctionExpression(init)) return "functionExpr";
+    }
+    return null;
+  }
+
+  function addNodeFromDeclaration(decl) {
+    if (!decl) return null;
+    const kind = getKindFromDeclaration(decl);
+    if (!kind) return null;
+    const filePath = decl.getSourceFile().getFilePath();
+    if (!isAllowedPath(filePath)) return null;
+
+    const name = decl.getName ? decl.getName() || "anonymous" : "anonymous";
+    const startLine = decl.getStartLineNumber();
+    const endLine = decl.getEndLineNumber();
+    const id = makeFunctionId(filePath, startLine, name);
+
+    if (!nodes[id]) {
+      nodes[id] = {
+        id,
+        name,
+        file: filePath,
+        startLine,
+        endLine,
+        kind,
+        ...(INCLUDE_CODE ? { code: decl.getText() } : {}),
+      };
+    }
+
+    return id;
+  }
+
+  function resolveDeclarationFromNode(decl) {
+    if (!decl) return null;
+    if (Node.isFunctionDeclaration(decl)) return decl;
+    if (Node.isMethodDeclaration(decl)) return decl;
+    if (Node.isVariableDeclaration(decl)) {
+      const init = decl.getInitializer();
+      if (
+        init &&
+        (Node.isArrowFunction(init) || Node.isFunctionExpression(init))
+      ) {
+        return decl;
+      }
+    }
+    return null;
+  }
+
+  function addEdge(fromId, toId) {
+    if (!fromId || !toId) return;
+    const key = `${fromId}=>${toId}`;
+    if (edgeSeen.has(key)) return;
+    edgeSeen.add(key);
+    edges.push({ from: fromId, to: toId, kind: "call" });
+  }
+
+  function collectCallEdges(fnDecl, fromId) {
+    const body = fnDecl.getBody();
     if (!body) return [];
+    const calls = body.getDescendantsOfKind(SyntaxKind.CallExpression);
 
-    const used = [];
-    const seen = new Set();
-    const checker = project.getTypeChecker();
-    const identifiers = body.getDescendantsOfKind(SyntaxKind.Identifier);
+    calls.forEach((callExpr) => {
+      const sig = checker.getResolvedSignature(callExpr);
+      if (sig) {
+        const decl = sig.getDeclaration();
+        const target = resolveDeclarationFromNode(decl);
+        const toId = addNodeFromDeclaration(target);
+        if (toId) {
+          addEdge(fromId, toId);
+          return;
+        }
+      }
 
-    identifiers.forEach((id) => {
-      let symbol = id.getSymbol();
+      let symbol = callExpr.getExpression().getSymbol();
       if (!symbol) return;
       if (symbol.isAlias && symbol.isAlias()) {
         const aliased = symbol.getAliasedSymbol();
         if (aliased) symbol = aliased;
       }
+
       const declarations = symbol.getDeclarations();
       declarations.forEach((decl) => {
-        let target = null;
-        let name = "anonymous";
-
-        if (Node.isFunctionDeclaration(decl)) {
-          target = decl;
-          name = decl.getName() || "anonymous";
-        } else if (Node.isMethodDeclaration(decl)) {
-          target = decl;
-          name = decl.getName() || "anonymous";
-        } else if (Node.isVariableDeclaration(decl)) {
-          const init = decl.getInitializer();
-          if (
-            init &&
-            (Node.isArrowFunction(init) || Node.isFunctionExpression(init))
-          ) {
-            target = decl;
-            name = decl.getName() || "anonymous";
-          }
-        }
-
-        if (!target) return;
-        if (target === fn) return;
-        const declFile = target.getSourceFile().getFilePath();
-        const declName = name;
-        const key = `${declFile}:${declName}:${target.getStartLineNumber()}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        used.push({
-          name: declName,
-          file: declFile,
-          code: target.getText(),
-          startLine: target.getStartLineNumber(),
-          endLine: target.getEndLineNumber(),
-        });
+        const target = resolveDeclarationFromNode(decl);
+        const toId = addNodeFromDeclaration(target);
+        if (toId) addEdge(fromId, toId);
       });
     });
-
-    return used;
-  }
-
-  function serializeFunction(fn, filePath) {
-    return {
-      name: fn.getName(),
-      file: filePath,
-      code: fn.getText(),
-      startLine: fn.getStartLineNumber(),
-      endLine: fn.getEndLineNumber(),
-      usedFunctions: collectUsedFunctions(fn),
-    };
   }
 
   // Funciones internas
-  const internalFunctions = sourceFile
-    ? sourceFile.getFunctions().map((fn) => serializeFunction(fn, SRC_FILE))
-    : [];
+  const roots = [];
+  const internalFunctions = sourceFile ? sourceFile.getFunctions() : [];
+  internalFunctions.forEach((fn) => {
+    const id = addNodeFromDeclaration(fn);
+    if (!id) return;
+    roots.push(id);
+    collectCallEdges(fn, id);
+  });
 
   // Imports
-  const externalFunctions = [];
-
   if (sourceFile) {
     sourceFile.getImportDeclarations().forEach((importDecl) => {
       const modulePath = importDecl.getModuleSpecifierValue();
@@ -173,7 +217,10 @@ function analyzeWithRelatedFiles() {
           const exportedFn = importedFile.getFunction(name);
 
           if (exportedFn) {
-            externalFunctions.push(serializeFunction(exportedFn, resolvedPath));
+            const id = addNodeFromDeclaration(exportedFn);
+            if (!id) return;
+            roots.push(id);
+            collectCallEdges(exportedFn, id);
           }
         });
       }
@@ -183,10 +230,12 @@ function analyzeWithRelatedFiles() {
   const result = {
     mainFile: {
       path: SRC_FILE,
-      code: mainCode,
+      ...(INCLUDE_CODE ? { code: mainCode } : {}),
     },
-    internalFunctions,
-    externalFunctions,
+    nodes,
+    edges,
+    roots,
+    includeCode: INCLUDE_CODE,
   };
 
   return { result, relatedFiles };

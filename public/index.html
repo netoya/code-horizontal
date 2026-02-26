@@ -90,6 +90,7 @@
     <script>
       const ws = new WebSocket("ws://localhost:3000");
       let lastData = null;
+      let selectedId = null;
 
       function renderCodeTextarea(
         text,
@@ -206,25 +207,21 @@
         const mainCode = document.getElementById("mainCode");
         mainCode.innerHTML = "";
         mainCode.appendChild(
-          renderCodeBlock(data.mainFile.code, data.mainFile.path),
+          renderCodeBlock(data.mainFile.code || "", data.mainFile.path),
         );
 
         const container = document.getElementById("functions");
         container.innerHTML = "";
 
-        const allFunctions = [
-          ...data.internalFunctions,
-          ...data.externalFunctions,
-        ];
+        const nodes = data.nodes || {};
+        const roots = data.roots || [];
 
-        allFunctions.forEach((fn) => {
-          const filename = fn.file
-            ? fn.file
-            : fn.name
-              ? `${fn.name}.ts`
-              : "code.txt";
+        roots.forEach((id) => {
+          const fn = nodes[id];
+          if (!fn) return;
+          const filename = fn.file || "code.txt";
           const block = renderCodeBlock(
-            fn.code,
+            fn.code || "",
             filename,
             fn.startLine,
             fn.endLine,
@@ -232,10 +229,15 @@
           );
           block.style.cursor = "pointer";
           block.addEventListener("click", () => {
-            renderRelatedFunctions(fn);
+            selectedId = id;
+            renderRelatedFunctions(id);
           });
           container.appendChild(block);
         });
+
+        if (selectedId && nodes[selectedId]) {
+          renderRelatedFunctions(selectedId);
+        }
 
         if (activeState && activeState.filename) {
           const byRangeSelector = `textarea[data-filename="${CSS.escape(
@@ -265,13 +267,15 @@
         }
       };
 
-      function renderRelatedFunctions(selectedFn) {
+      function renderRelatedFunctions(selectedRootId) {
         const details = document.getElementById("detailsContent");
         details.innerHTML = "";
 
-        if (!selectedFn || !selectedFn.usedFunctions) return;
+        if (!lastData) return;
 
-        const related = selectedFn.usedFunctions || [];
+        const nodes = lastData.nodes || {};
+        const edges = lastData.edges || [];
+        const related = edges.filter((e) => e.from === selectedRootId);
         if (related.length === 0) {
           const empty = document.createElement("div");
           empty.className = "breadcrumb";
@@ -280,15 +284,13 @@
           return;
         }
 
-        related.forEach((fn) => {
-          const filename = fn.file
-            ? fn.file
-            : fn.name
-              ? `${fn.name}.ts`
-              : "code.txt";
+        related.forEach((edge) => {
+          const fn = nodes[edge.to];
+          if (!fn) return;
+          const filename = fn.file || "code.txt";
           details.appendChild(
             renderCodeBlock(
-              fn.code,
+              fn.code || "",
               filename,
               fn.startLine,
               fn.endLine,
