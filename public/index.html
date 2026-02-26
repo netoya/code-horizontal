@@ -10,8 +10,10 @@
       }
 
       #left,
-      #right {
-        width: 50%;
+      #right,
+      #details {
+        width: 33.3333vw;
+        min-width: 650px;
         padding: 20px;
         overflow: auto;
         height: 100vh;
@@ -28,11 +30,40 @@
         color: #fff;
       }
 
+      #details {
+        background: #141414;
+        color: #fff;
+        border-left: 1px solid #222;
+      }
+
       pre {
         background: #222;
         padding: 10px;
         margin-bottom: 20px;
         white-space: pre-wrap;
+      }
+
+      textarea.code-block {
+        width: 100%;
+        min-height: 180px;
+        background: #222;
+        color: inherit;
+        border: 1px solid #333;
+        padding: 10px;
+        margin-bottom: 20px;
+        box-sizing: border-box;
+        font-family: monospace;
+        font-size: 12px;
+        line-height: 1.4;
+        resize: vertical;
+        white-space: pre;
+      }
+
+      .breadcrumb {
+        font-size: 12px;
+        color: #9aa0a6;
+        margin: 6px 0 6px 0;
+        font-family: monospace;
       }
 
       h3 {
@@ -51,13 +82,132 @@
       <div id="functions"></div>
     </div>
 
+    <div id="details">
+      <h3>Function Details</h3>
+      <div id="detailsContent"></div>
+    </div>
+
     <script>
       const ws = new WebSocket("ws://localhost:3000");
+      let lastData = null;
+
+      function renderCodeTextarea(
+        text,
+        filename,
+        startLine,
+        endLine,
+        fnName,
+        readOnly = false,
+      ) {
+        const el = document.createElement("textarea");
+        el.className = "code-block";
+        el.readOnly = readOnly;
+        el.value = text || "";
+        if (filename) el.dataset.filename = filename;
+        if (Number.isInteger(startLine)) el.dataset.startLine = startLine;
+        if (Number.isInteger(endLine)) el.dataset.endLine = endLine;
+        if (fnName) el.dataset.fnName = fnName;
+        return el;
+      }
+
+      function renderBreadcrumb(filename, fnName, startLine, endLine) {
+        const el = document.createElement("div");
+        el.className = "breadcrumb";
+        const parts = [];
+        if (filename) parts.push(filename);
+        if (fnName) parts.push(fnName);
+        const range =
+          Number.isInteger(startLine) && Number.isInteger(endLine)
+            ? `L${startLine}-L${endLine}`
+            : "";
+        if (range) parts.push(range);
+        el.textContent = parts.join(" > ");
+        return el;
+      }
+
+      function renderCodeBlock(
+        text,
+        filename,
+        startLine,
+        endLine,
+        fnName,
+        readOnly = false,
+      ) {
+        const wrapper = document.createElement("div");
+        wrapper.appendChild(
+          renderBreadcrumb(filename, fnName, startLine, endLine),
+        );
+        wrapper.appendChild(
+          renderCodeTextarea(text, filename, startLine, endLine, fnName, readOnly),
+        );
+        return wrapper;
+      }
+
+      async function saveToServer(filename, text, startLine, endLine) {
+        const res = await fetch("/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            path: filename,
+            content: text,
+            startLine,
+            endLine,
+          }),
+        });
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          const msg = payload.error || "Save failed";
+          throw new Error(msg);
+        }
+      }
+
+      document.addEventListener("keydown", (event) => {
+        const isSave =
+          (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s";
+        if (!isSave) return;
+
+        const active = document.activeElement;
+        if (active && active.tagName === "TEXTAREA") {
+          event.preventDefault();
+          const filename = active.dataset.filename || "";
+          if (!filename) return;
+          const startLine = active.dataset.startLine
+            ? Number(active.dataset.startLine)
+            : undefined;
+          const endLine = active.dataset.endLine
+            ? Number(active.dataset.endLine)
+            : undefined;
+          saveToServer(filename, active.value || "", startLine, endLine).catch(
+            (err) => {
+              console.error(err);
+              alert(err.message);
+            },
+          );
+        }
+      });
 
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
+        lastData = data;
+        const active = document.activeElement;
+        const activeState =
+          active && active.tagName === "TEXTAREA"
+            ? {
+                filename: active.dataset.filename || "",
+                startLine: active.dataset.startLine || "",
+                endLine: active.dataset.endLine || "",
+                fnName: active.dataset.fnName || "",
+                selectionStart: active.selectionStart,
+                selectionEnd: active.selectionEnd,
+                scrollTop: active.scrollTop,
+              }
+            : null;
 
-        document.getElementById("mainCode").textContent = data.mainFile.code;
+        const mainCode = document.getElementById("mainCode");
+        mainCode.innerHTML = "";
+        mainCode.appendChild(
+          renderCodeBlock(data.mainFile.code, data.mainFile.path),
+        );
 
         const container = document.getElementById("functions");
         container.innerHTML = "";
@@ -68,11 +218,85 @@
         ];
 
         allFunctions.forEach((fn) => {
-          const block = document.createElement("pre");
-          block.textContent = fn.code;
+          const filename = fn.file
+            ? fn.file
+            : fn.name
+              ? `${fn.name}.ts`
+              : "code.txt";
+          const block = renderCodeBlock(
+            fn.code,
+            filename,
+            fn.startLine,
+            fn.endLine,
+            fn.name,
+          );
+          block.style.cursor = "pointer";
+          block.addEventListener("click", () => {
+            renderRelatedFunctions(fn);
+          });
           container.appendChild(block);
         });
+
+        if (activeState && activeState.filename) {
+          const byRangeSelector = `textarea[data-filename="${CSS.escape(
+            activeState.filename,
+          )}"][data-start-line="${CSS.escape(
+            activeState.startLine,
+          )}"][data-end-line="${CSS.escape(activeState.endLine)}"]`;
+          const byNameSelector = activeState.fnName
+            ? `textarea[data-filename="${CSS.escape(
+                activeState.filename,
+              )}"][data-fn-name="${CSS.escape(activeState.fnName)}"]`
+            : "";
+          const byFileSelector = `textarea[data-filename="${CSS.escape(
+            activeState.filename,
+          )}"]`;
+
+          const restored =
+            document.querySelector(byRangeSelector) ||
+            (byNameSelector ? document.querySelector(byNameSelector) : null) ||
+            document.querySelector(byFileSelector);
+          if (restored) {
+            restored.focus();
+            restored.selectionStart = activeState.selectionStart;
+            restored.selectionEnd = activeState.selectionEnd;
+            restored.scrollTop = activeState.scrollTop;
+          }
+        }
       };
+
+      function renderRelatedFunctions(selectedFn) {
+        const details = document.getElementById("detailsContent");
+        details.innerHTML = "";
+
+        if (!selectedFn || !selectedFn.usedFunctions) return;
+
+        const related = selectedFn.usedFunctions || [];
+        if (related.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "breadcrumb";
+          empty.textContent = "No related functions found.";
+          details.appendChild(empty);
+          return;
+        }
+
+        related.forEach((fn) => {
+          const filename = fn.file
+            ? fn.file
+            : fn.name
+              ? `${fn.name}.ts`
+              : "code.txt";
+          details.appendChild(
+            renderCodeBlock(
+              fn.code,
+              filename,
+              fn.startLine,
+              fn.endLine,
+              fn.name,
+            ),
+          );
+        });
+      }
     </script>
   </body>
 </html>

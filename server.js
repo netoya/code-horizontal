@@ -1,11 +1,12 @@
 import express from "express";
 import { WebSocketServer } from "ws";
 import chokidar from "chokidar";
-import { Project, SyntaxKind } from "ts-morph";
+import { Project, SyntaxKind, Node } from "ts-morph";
 import path from "path";
 import fs from "fs";
 
 const app = express();
+app.use(express.json({ limit: "2mb" }));
 app.use(express.static("public"));
 
 const server = app.listen(3000, () => {
@@ -19,53 +20,142 @@ const project = new Project({
   tsConfigFilePath: undefined,
 });
 
-const SRC_FILE = "src/index.ts";
+const SRC_FILE = path.resolve("src/index.ts");
+const SCRIPT_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 
-function analyze() {
-  const existingMain = project.getSourceFile(SRC_FILE);
-  if (existingMain) {
-    project.removeSourceFile(existingMain);
+function resolveLocalImport(fromFile, modulePath) {
+  if (!modulePath.startsWith(".")) return null;
+
+  const basePath = path.resolve(path.dirname(fromFile), modulePath);
+  const hasExt = path.extname(basePath).length > 0;
+
+  if (hasExt) {
+    return fs.existsSync(basePath) ? basePath : null;
   }
 
-  const sourceFile = project.addSourceFileAtPath(SRC_FILE);
+  for (const ext of SCRIPT_EXTS) {
+    const candidate = basePath + ext;
+    if (fs.existsSync(candidate)) return candidate;
+  }
 
-  const mainCode = sourceFile.getFullText();
+  for (const ext of SCRIPT_EXTS) {
+    const candidate = path.join(basePath, "index" + ext);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+
+  return null;
+}
+
+function resetProject() {
+  project.getSourceFiles().forEach((sf) => project.removeSourceFile(sf));
+}
+
+function collectRelatedFiles(entryFile) {
+  const stack = [entryFile];
+  const seen = new Set();
+
+  while (stack.length > 0) {
+    const filePath = stack.pop();
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
+
+    const sourceFile = project.addSourceFileAtPathIfExists(filePath);
+    if (!sourceFile) continue;
+
+    sourceFile.getImportDeclarations().forEach((importDecl) => {
+      const modulePath = importDecl.getModuleSpecifierValue();
+      const resolved = resolveLocalImport(filePath, modulePath);
+      if (resolved) stack.push(resolved);
+    });
+  }
+
+  return Array.from(seen);
+}
+
+function analyzeWithRelatedFiles() {
+  resetProject();
+  const relatedFiles = collectRelatedFiles(SRC_FILE);
+  const sourceFile = project.getSourceFile(SRC_FILE);
+
+  const mainCode = sourceFile ? sourceFile.getFullText() : "";
+
+  function collectUsedFunctions(fn) {
+    const body = fn.getBody();
+    if (!body) return [];
+
+    const used = [];
+    const seen = new Set();
+    const identifiers = body.getDescendantsOfKind(SyntaxKind.Identifier);
+
+    identifiers.forEach((id) => {
+      const symbol = id.getSymbol();
+      if (!symbol) return;
+      const declarations = symbol.getDeclarations();
+      declarations.forEach((decl) => {
+        if (!Node.isFunctionDeclaration(decl)) return;
+        if (decl === fn) return;
+        const declFile = decl.getSourceFile().getFilePath();
+        const declName = decl.getName() || "anonymous";
+        const key = `${declFile}:${declName}:${decl.getStartLineNumber()}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        used.push({
+          name: declName,
+          file: declFile,
+          code: decl.getText(),
+          startLine: decl.getStartLineNumber(),
+          endLine: decl.getEndLineNumber(),
+        });
+      });
+    });
+
+    return used;
+  }
+
+  function serializeFunction(fn, filePath) {
+    return {
+      name: fn.getName(),
+      file: filePath,
+      code: fn.getText(),
+      startLine: fn.getStartLineNumber(),
+      endLine: fn.getEndLineNumber(),
+      usedFunctions: collectUsedFunctions(fn),
+    };
+  }
 
   // Funciones internas
-  const internalFunctions = sourceFile.getFunctions().map((fn) => ({
-    name: fn.getName(),
-    code: fn.getText(),
-  }));
+  const internalFunctions = sourceFile
+    ? sourceFile.getFunctions().map((fn) => serializeFunction(fn, SRC_FILE))
+    : [];
 
   // Imports
   const externalFunctions = [];
 
-  sourceFile.getImportDeclarations().forEach((importDecl) => {
-    const modulePath = importDecl.getModuleSpecifierValue();
-    const resolvedPath = path.resolve(
-      path.dirname(SRC_FILE),
-      modulePath + ".ts",
-    );
+  if (sourceFile) {
+    sourceFile.getImportDeclarations().forEach((importDecl) => {
+      const modulePath = importDecl.getModuleSpecifierValue();
+      const resolvedPath = resolveLocalImport(SRC_FILE, modulePath);
 
-    if (fs.existsSync(resolvedPath)) {
-      const importedFile = project.addSourceFileAtPath(resolvedPath);
+      if (resolvedPath) {
+        const importedFile =
+          project.getSourceFile(resolvedPath) ||
+          project.addSourceFileAtPathIfExists(resolvedPath);
 
-      importDecl.getNamedImports().forEach((namedImport) => {
-        const name = namedImport.getName();
-        const exportedFn = importedFile.getFunction(name);
+        if (!importedFile) return;
 
-        if (exportedFn) {
-          externalFunctions.push({
-            name,
-            file: resolvedPath,
-            code: exportedFn.getText(),
-          });
-        }
-      });
-    }
-  });
+        importDecl.getNamedImports().forEach((namedImport) => {
+          const name = namedImport.getName();
+          const exportedFn = importedFile.getFunction(name);
 
-  return {
+          if (exportedFn) {
+            externalFunctions.push(serializeFunction(exportedFn, resolvedPath));
+          }
+        });
+      }
+    });
+  }
+
+  const result = {
     mainFile: {
       path: SRC_FILE,
       code: mainCode,
@@ -73,6 +163,8 @@ function analyze() {
     internalFunctions,
     externalFunctions,
   };
+
+  return { result, relatedFiles };
 }
 
 function broadcast(data) {
@@ -84,15 +176,82 @@ function broadcast(data) {
   });
 }
 
+let watcher = null;
+let analyzing = false;
+
+function handleReanalyze() {
+  if (analyzing) return;
+  analyzing = true;
+  try {
+    console.log("File changed, reanalyzing...");
+    const { result, relatedFiles } = analyzeWithRelatedFiles();
+    broadcast(result);
+    if (watcher) watcher.close();
+    watcher = chokidar
+      .watch(relatedFiles, { ignoreInitial: true })
+      .on("change", handleReanalyze)
+      .on("add", handleReanalyze)
+      .on("unlink", handleReanalyze);
+  } finally {
+    analyzing = false;
+  }
+}
+
 // Watcher
-chokidar.watch(SRC_FILE).on("change", () => {
-  console.log("File changed, reanalyzing...");
-  const result = analyze();
-  broadcast(result);
-});
+handleReanalyze();
 
 // Enviar al conectar
 wss.on("connection", (ws) => {
-  const result = analyze();
+  const { result } = analyzeWithRelatedFiles();
   ws.send(JSON.stringify(result));
+});
+
+app.post("/save", (req, res) => {
+  const { path: filePath, content, startLine, endLine } = req.body || {};
+  if (!filePath || typeof content !== "string") {
+    return res.status(400).json({ error: "Invalid payload" });
+  }
+
+  const absPath = path.resolve(filePath);
+  if (!absPath.startsWith(path.resolve("."))) {
+    return res.status(400).json({ error: "Path not allowed" });
+  }
+
+  try {
+    if (
+      typeof startLine === "number" &&
+      typeof endLine === "number" &&
+      Number.isInteger(startLine) &&
+      Number.isInteger(endLine)
+    ) {
+      if (startLine < 1 || endLine < startLine) {
+        return res.status(400).json({ error: "Invalid range" });
+      }
+
+      const fileContent = fs.readFileSync(absPath, "utf8");
+      const eol = fileContent.includes("\r\n") ? "\r\n" : "\n";
+      const hasTrailingEol =
+        fileContent.endsWith("\n") || fileContent.endsWith("\r\n");
+      const lines = fileContent.split(/\r?\n/);
+
+      if (endLine > lines.length) {
+        return res.status(400).json({ error: "Range out of bounds" });
+      }
+
+      const replacementLines = content.split(/\r?\n/);
+      lines.splice(startLine - 1, endLine - startLine + 1, ...replacementLines);
+
+      let nextContent = lines.join(eol);
+      if (hasTrailingEol && !nextContent.endsWith(eol)) {
+        nextContent += eol;
+      }
+
+      fs.writeFileSync(absPath, nextContent, "utf8");
+    } else {
+      fs.writeFileSync(absPath, content, "utf8");
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ error: "Write failed" });
+  }
 });
