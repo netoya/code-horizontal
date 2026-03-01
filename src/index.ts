@@ -8,13 +8,4 @@ function handleOrder() {
   return render(total);
 }
 
-function before() {
-  // esto se hace antes
-  // asdf
-}
-
-function after() {
-  // esto se hace despues
-}
-
 handleOrder();
