@@ -4,6 +4,20 @@ export function createEditorFactory({ monaco, modelRegistry }) {
   const currentEditors = [];
   const editorMeta = new WeakMap();
   let activeEditor = null;
+  let activeWrapper = null;
+
+  function syncWrapperBorder(wrapper) {
+    if (!wrapper) return;
+    if (wrapper.dataset.editorFocused === "1") {
+      wrapper.style.borderColor = "#16a34a";
+      return;
+    }
+    if (wrapper.dataset.definitionHover === "1") {
+      wrapper.style.borderColor = "#ff9800";
+      return;
+    }
+    wrapper.style.borderColor = "transparent";
+  }
 
   function renderBreadcrumb(filename, fnName, startLine, endLine) {
     const el = document.createElement("div");
@@ -36,6 +50,8 @@ export function createEditorFactory({ monaco, modelRegistry }) {
     const wrapper = document.createElement("div");
     wrapper.className = "code-wrapper";
     wrapper.style.border = "1px solid transparent";
+    wrapper.dataset.editorFocused = "0";
+    wrapper.dataset.definitionHover = "0";
     wrapper.appendChild(renderBreadcrumb(filename, fnName, startLine, endLine));
 
     const editorEl = document.createElement("div");
@@ -73,7 +89,21 @@ export function createEditorFactory({ monaco, modelRegistry }) {
 
     editorMeta.set(editor, meta);
     editor.onDidFocusEditorText(() => {
+      if (activeWrapper && activeWrapper !== wrapper) {
+        activeWrapper.dataset.editorFocused = "0";
+        syncWrapperBorder(activeWrapper);
+      }
+      wrapper.dataset.editorFocused = "1";
+      syncWrapperBorder(wrapper);
+      activeWrapper = wrapper;
       activeEditor = editor;
+    });
+    editor.onDidBlurEditorText(() => {
+      wrapper.dataset.editorFocused = "0";
+      syncWrapperBorder(wrapper);
+      if (activeWrapper === wrapper) {
+        activeWrapper = null;
+      }
     });
 
     return wrapper;

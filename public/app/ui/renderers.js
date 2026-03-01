@@ -16,13 +16,27 @@ import { focusNode, getNodeForEditorPosition } from "../navigation/symbolNavigat
 export function createRenderers({ editorFactory, modelRegistry, monaco }) {
   let hoveredNodeId = null;
 
+  function syncBlockBorder(block) {
+    if (!block) return;
+    if (block.dataset.editorFocused === "1") {
+      block.style.borderColor = "#16a34a";
+      return;
+    }
+    if (block.dataset.definitionHover === "1") {
+      block.style.borderColor = "#ff9800";
+      return;
+    }
+    block.style.borderColor = "transparent";
+  }
+
   function setDefinitionHover(nodeId) {
     if (hoveredNodeId === nodeId) return;
 
     if (hoveredNodeId) {
       const prevBlock = getNodeBlock(hoveredNodeId);
       if (prevBlock) {
-        prevBlock.style.borderColor = "transparent";
+        prevBlock.dataset.definitionHover = "0";
+        syncBlockBorder(prevBlock);
       }
     }
 
@@ -31,7 +45,8 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
     if (hoveredNodeId) {
       const nextBlock = getNodeBlock(hoveredNodeId);
       if (nextBlock) {
-        nextBlock.style.borderColor = "#ff9800";
+        nextBlock.dataset.definitionHover = "1";
+        syncBlockBorder(nextBlock);
       }
     }
   }
