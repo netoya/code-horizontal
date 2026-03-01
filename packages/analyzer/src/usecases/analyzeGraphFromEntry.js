@@ -17,7 +17,7 @@ export function createAnalyzeGraphFromEntryUseCase({
     project.getSourceFiles().forEach((sourceFile) => project.removeSourceFile(sourceFile));
   }
 
-  function collectRelatedFiles(initialEntryFile) {
+  function collectRelatedFiles(initialEntryFile, resolver) {
     const stack = [initialEntryFile];
     const seen = new Set();
 
@@ -31,7 +31,7 @@ export function createAnalyzeGraphFromEntryUseCase({
 
       sourceFile.getImportDeclarations().forEach((importDeclaration) => {
         const modulePath = importDeclaration.getModuleSpecifierValue();
-        const resolvedImport = resolveLocalImport(filePath, modulePath);
+        const resolvedImport = resolver(filePath, modulePath);
         if (resolvedImport) stack.push(resolvedImport);
       });
     }
@@ -46,9 +46,12 @@ export function createAnalyzeGraphFromEntryUseCase({
       defaults.allowedPathSegments ?? DEFAULT_ALLOWED_PATH_SEGMENTS,
     enabledExtractors = defaults.enabledExtractors ?? DEFAULT_ENABLED_EXTRACTORS,
     cwd = defaults.cwd ?? process.cwd(),
+    tsConfigPath = defaults.tsConfigPath,
     forceRefresh = false,
   } = {}) {
     const resolvedEntryFile = getEntryFile({ cwd, entryFile });
+    const resolveImportWithContext = (fromFile, modulePath) =>
+      resolveLocalImport(fromFile, modulePath, { cwd, tsConfigPath });
     const shouldUseCached =
       !forceRefresh && projectGraphStore.hasEntrypoint(resolvedEntryFile);
 
@@ -63,7 +66,10 @@ export function createAnalyzeGraphFromEntryUseCase({
 
     resetProject();
 
-    const relatedFiles = collectRelatedFiles(resolvedEntryFile);
+    const relatedFiles = collectRelatedFiles(
+      resolvedEntryFile,
+      resolveImportWithContext,
+    );
     const sourceFile = project.getSourceFile(resolvedEntryFile);
     const mainCode = sourceFile ? sourceFile.getFullText() : "";
 
@@ -72,7 +78,7 @@ export function createAnalyzeGraphFromEntryUseCase({
       ALLOWED_PATH_SEGMENTS: allowedPathSegments,
       INCLUDE_CODE: includeCode,
       enabledExtractors,
-      resolveLocalImport,
+      resolveLocalImport: resolveImportWithContext,
     };
 
     const graph = runAnalysis(project, resolvedEntryFile, graphConfig);
