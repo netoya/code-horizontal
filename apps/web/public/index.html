@@ -9,15 +9,67 @@
         margin: 0;
       }
 
+      #tree,
       #left,
       #right,
       #details {
-        width: 33.3333vw;
-        min-width: 650px;
+        width: 25vw;
+        min-width: 420px;
         padding: 20px;
         overflow: auto;
         height: 100vh;
         box-sizing: border-box;
+      }
+
+      #tree {
+        background: #0f1115;
+        color: #d4ffd4;
+        border-right: 1px solid #222;
+        position: relative;
+        transition: width 0.2s ease, min-width 0.2s ease, padding 0.2s ease;
+      }
+
+      #tree.collapsed {
+        width: 48px;
+        min-width: 48px;
+        padding: 12px 6px;
+        overflow: hidden;
+      }
+
+      #treeToggleBtn {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        background: #2f81f7;
+        color: #fff;
+        border: 0;
+        border-radius: 4px;
+        padding: 4px 6px;
+        cursor: pointer;
+        font-family: monospace;
+        font-size: 11px;
+      }
+
+      #tree.collapsed #treeToggleBtn {
+        right: 6px;
+      }
+
+      #tree.collapsed .tree-body {
+        display: none;
+      }
+
+      #treeCollapsedLabel {
+        display: none;
+        writing-mode: vertical-rl;
+        text-orientation: mixed;
+        margin-top: 34px;
+        font-size: 11px;
+        color: #8ab48a;
+        user-select: none;
+      }
+
+      #tree.collapsed #treeCollapsedLabel {
+        display: block;
       }
 
       #left {
@@ -41,6 +93,77 @@
         padding: 10px;
         margin-bottom: 20px;
         white-space: pre-wrap;
+      }
+
+      .tree-controls {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+
+      #treePathInput {
+        flex: 1;
+        background: #1b1b1b;
+        color: #d0ffd0;
+        border: 1px solid #333;
+        padding: 8px;
+        font-family: monospace;
+      }
+
+      #loadTreeBtn {
+        background: #238636;
+        color: #fff;
+        border: 0;
+        padding: 8px 10px;
+        cursor: pointer;
+        font-family: monospace;
+      }
+
+      #fileTreePanel {
+        border: 1px solid #333;
+        background: #151515;
+        padding: 10px;
+        margin-bottom: 20px;
+        max-height: 260px;
+        overflow: auto;
+      }
+
+      #fileTreePanel ul {
+        list-style: none;
+        padding-left: 16px;
+        margin: 4px 0;
+      }
+
+      #fileTreePanel li {
+        font-size: 12px;
+        line-height: 1.5;
+        color: #b8ffb8;
+      }
+
+      .tree-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .tree-toggle {
+        width: 18px;
+        height: 18px;
+        border: 0;
+        background: transparent;
+        color: #9ac79a;
+        cursor: pointer;
+        padding: 0;
+        font-family: monospace;
+      }
+
+      .tree-file {
+        cursor: pointer;
+      }
+
+      .tree-file:hover {
+        color: #d8ffd8;
+        text-decoration: underline;
       }
 
       textarea.code-block {
@@ -97,6 +220,23 @@
   </head>
   <body>
     <button id="addDepthPanelBtn" type="button">+ Panel</button>
+    <div id="tree">
+      <button id="treeToggleBtn" type="button">Collapse</button>
+      <div id="treeCollapsedLabel">Files</div>
+      <div class="tree-body">
+        <h3>Files</h3>
+        <div class="tree-controls">
+          <input
+            id="treePathInput"
+            type="text"
+            placeholder="Path de carpeta (ej: /home/angel/projects)"
+          />
+          <button id="loadTreeBtn" type="button">Load Tree</button>
+        </div>
+        <div id="fileTreePanel">No tree loaded.</div>
+      </div>
+    </div>
+
     <div id="left">
       <h3>Main File</h3>
       <pre id="mainCode"></pre>

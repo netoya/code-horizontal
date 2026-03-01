@@ -2,6 +2,7 @@ import express from "express";
 import { WebSocketServer } from "ws";
 import chokidar from "chokidar";
 import path from "path";
+import fs from "fs";
 import { createRequire } from "module";
 import { createProjectManager } from "@code-horizontal-editor/project-manager";
 import { createSaveFileContentUseCase } from "./server/usecases/saveFileContent.js";
@@ -22,15 +23,80 @@ const server = app.listen(3000, () => {
 const wss = new WebSocketServer({ server });
 const projectManager = createProjectManager();
 const saveFileContent = createSaveFileContentUseCase();
-const projectRoot = path.resolve(".");
+let projectRoot = path.resolve(".");
 const clientVisibleFiles = new WeakMap();
 let lastChangedFilePath = null;
+const MAX_TREE_DEPTH = 6;
+const MAX_TREE_ENTRIES = 3000;
 
 function resolveAllowedPath(filePath) {
   if (!filePath || typeof filePath !== "string") return null;
   const absPath = path.resolve(filePath);
   if (!absPath.startsWith(projectRoot)) return null;
   return absPath;
+}
+
+function buildFileTree(rootPath, options = {}) {
+  const maxDepth = Number.isInteger(options.maxDepth)
+    ? options.maxDepth
+    : MAX_TREE_DEPTH;
+  const maxEntries = Number.isInteger(options.maxEntries)
+    ? options.maxEntries
+    : MAX_TREE_ENTRIES;
+  let entryCount = 0;
+
+  function walk(currentPath, depth) {
+    entryCount += 1;
+    if (entryCount > maxEntries) {
+      return {
+        name: path.basename(currentPath),
+        path: currentPath,
+        type: "directory",
+        truncated: true,
+        children: [],
+      };
+    }
+
+    let stat;
+    try {
+      stat = fs.statSync(currentPath);
+    } catch {
+      return null;
+    }
+
+    const baseNode = {
+      name: path.basename(currentPath) || currentPath,
+      path: currentPath,
+      type: stat.isDirectory() ? "directory" : "file",
+    };
+
+    if (!stat.isDirectory()) return baseNode;
+    if (depth >= maxDepth) {
+      return { ...baseNode, truncated: true, children: [] };
+    }
+
+    let entries = [];
+    try {
+      entries = fs.readdirSync(currentPath, { withFileTypes: true });
+    } catch {
+      return { ...baseNode, children: [] };
+    }
+
+    const children = entries
+      .filter((entry) => entry.name !== ".git" && entry.name !== "node_modules")
+      .sort((a, b) => {
+        const aDir = a.isDirectory();
+        const bDir = b.isDirectory();
+        if (aDir !== bDir) return aDir ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      })
+      .map((entry) => walk(path.join(currentPath, entry.name), depth + 1))
+      .filter(Boolean);
+
+    return { ...baseNode, children };
+  }
+
+  return walk(rootPath, 0);
 }
 
 function pickNodesForFiles(graph, targetFiles) {
@@ -148,6 +214,7 @@ projectManager.subscribe((event) => {
   }
 });
 
+projectManager.setProjectRoot({ path: projectRoot });
 projectManager.reanalyzeFromEntry();
 
 wss.on("connection", (ws) => {
@@ -201,4 +268,34 @@ app.post("/analyze/from-file", (req, res) => {
   }
 
   return res.json({ graph: output.result, selectedNodeId: nodeId || null });
+});
+
+app.post("/tree/load", (req, res) => {
+  const { path: requestedPath } = req.body || {};
+  if (!requestedPath || typeof requestedPath !== "string") {
+    return res.status(400).json({ error: "Path is required" });
+  }
+
+  const absPath = path.resolve(requestedPath);
+  if (!fs.existsSync(absPath)) {
+    return res.status(404).json({ error: "Path not found" });
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(absPath);
+  } catch {
+    return res.status(400).json({ error: "Cannot access path" });
+  }
+
+  if (!stat.isDirectory()) {
+    return res.status(400).json({ error: "Path must be a directory" });
+  }
+
+  projectRoot = absPath;
+  projectManager.setProjectRoot({ path: projectRoot });
+  projectManager.reanalyzeFromEntry();
+
+  const tree = buildFileTree(absPath);
+  return res.json({ tree, projectRoot });
 });

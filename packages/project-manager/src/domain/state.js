@@ -1,5 +1,6 @@
 export function createInitialState() {
   return {
+    projectRoot: process.cwd(),
     openFiles: new Set(),
     activeFile: null,
     analysisRelatedFiles: [],
@@ -10,6 +11,7 @@ export function createInitialState() {
 
 export function snapshotState(state) {
   return {
+    projectRoot: state.projectRoot,
     openFiles: Array.from(state.openFiles),
     activeFile: state.activeFile,
     analysisRelatedFiles: [...state.analysisRelatedFiles],

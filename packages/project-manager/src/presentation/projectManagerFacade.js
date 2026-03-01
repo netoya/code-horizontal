@@ -27,8 +27,13 @@ export function createProjectManager({ analyzer } = {}) {
     state.activeFile = path ?? null;
   }
 
+  function setProjectRoot({ path }) {
+    if (!path) return;
+    state.projectRoot = path;
+  }
+
   function reanalyzeFromEntry() {
-    return reanalyzeGraphFromEntry();
+    return reanalyzeGraphFromEntry({ cwd: state.projectRoot });
   }
 
   function reanalyzeFromFile({ path }) {
@@ -37,6 +42,7 @@ export function createProjectManager({ analyzer } = {}) {
     state.openFiles.add(path);
     return reanalyzeGraphFromEntry({
       entryFile: path,
+      cwd: state.projectRoot,
       forceRefresh: true,
       emitGraphUpdated: false,
       persistAsMainSnapshot: false,
@@ -72,6 +78,7 @@ export function createProjectManager({ analyzer } = {}) {
     openFile,
     closeFile,
     setActiveFile,
+    setProjectRoot,
     reanalyzeFromEntry,
     reanalyzeFromFile,
     // Backward-compatible alias.
