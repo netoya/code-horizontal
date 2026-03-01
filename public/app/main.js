@@ -30,7 +30,7 @@ async function bootstrap() {
   const monaco = await initMonaco();
   const modelRegistry = createModelRegistry(monaco);
   const editorFactory = createEditorFactory({ monaco, modelRegistry });
-  const renderers = createRenderers({ editorFactory, modelRegistry });
+  const renderers = createRenderers({ editorFactory, modelRegistry, monaco });
   renderPayloadHandler = renderers.renderPayload;
 
   setMonacoReady(true);

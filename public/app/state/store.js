@@ -5,6 +5,8 @@ export const state = {
   pendingData: null,
   rootBlocksById: new Map(),
   rootEditorsById: new Map(),
+  nodeBlocksById: new Map(),
+  nodeEditorsById: new Map(),
 };
 
 export function setLastData(data) {
@@ -46,6 +48,11 @@ export function clearRootIndexes() {
   state.rootEditorsById.clear();
 }
 
+export function clearNodeIndexes() {
+  state.nodeBlocksById.clear();
+  state.nodeEditorsById.clear();
+}
+
 export function setRootBlock(rootId, blockEl) {
   state.rootBlocksById.set(rootId, blockEl);
 }
@@ -60,4 +67,20 @@ export function setRootEditor(rootId, editor) {
 
 export function getRootEditor(rootId) {
   return state.rootEditorsById.get(rootId) || null;
+}
+
+export function setNodeBlock(nodeId, blockEl) {
+  state.nodeBlocksById.set(nodeId, blockEl);
+}
+
+export function getNodeBlock(nodeId) {
+  return state.nodeBlocksById.get(nodeId) || null;
+}
+
+export function setNodeEditor(nodeId, editor) {
+  state.nodeEditorsById.set(nodeId, editor);
+}
+
+export function getNodeEditor(nodeId) {
+  return state.nodeEditorsById.get(nodeId) || null;
 }

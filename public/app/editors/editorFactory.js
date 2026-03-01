@@ -34,6 +34,8 @@ export function createEditorFactory({ monaco, modelRegistry }) {
     onEditorReady,
   }) {
     const wrapper = document.createElement("div");
+    wrapper.className = "code-wrapper";
+    wrapper.style.border = "1px solid transparent";
     wrapper.appendChild(renderBreadcrumb(filename, fnName, startLine, endLine));
 
     const editorEl = document.createElement("div");
