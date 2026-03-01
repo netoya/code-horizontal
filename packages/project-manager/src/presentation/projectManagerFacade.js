@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { createInitialState, snapshotState } from "../domain/state.js";
 import { createEmitter } from "../domain/events.js";
 import { createOpenFileUseCase } from "../usecases/openFile.js";
@@ -10,6 +12,16 @@ export function createProjectManager({ analyzer } = {}) {
   const state = createInitialState();
   const { emit, subscribe } = createEmitter();
   const analyzerPort = analyzer ?? createAnalyzerAdapter();
+
+  function resolveTsConfigPath(projectRoot) {
+    const tsConfig = path.resolve(projectRoot, "tsconfig.json");
+    if (fs.existsSync(tsConfig)) return tsConfig;
+
+    const jsConfig = path.resolve(projectRoot, "jsconfig.json");
+    if (fs.existsSync(jsConfig)) return jsConfig;
+
+    return null;
+  }
 
   const openFile = createOpenFileUseCase({ state, emit });
   const closeFile = createCloseFileUseCase({ state, emit });
@@ -30,10 +42,14 @@ export function createProjectManager({ analyzer } = {}) {
   function setProjectRoot({ path }) {
     if (!path) return;
     state.projectRoot = path;
+    state.tsConfigPath = resolveTsConfigPath(path);
   }
 
   function reanalyzeFromEntry() {
-    return reanalyzeGraphFromEntry({ cwd: state.projectRoot });
+    return reanalyzeGraphFromEntry({
+      cwd: state.projectRoot,
+      tsConfigPath: state.tsConfigPath,
+    });
   }
 
   function reanalyzeFromFile({ path }) {
@@ -43,6 +59,7 @@ export function createProjectManager({ analyzer } = {}) {
     return reanalyzeGraphFromEntry({
       entryFile: path,
       cwd: state.projectRoot,
+      tsConfigPath: state.tsConfigPath,
       forceRefresh: true,
       emitGraphUpdated: false,
       persistAsMainSnapshot: false,

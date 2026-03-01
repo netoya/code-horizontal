@@ -1,6 +1,8 @@
 export function createInitialState() {
+  const defaultProjectRoot = process.cwd();
   return {
-    projectRoot: process.cwd(),
+    projectRoot: defaultProjectRoot,
+    tsConfigPath: null,
     openFiles: new Set(),
     activeFile: null,
     analysisRelatedFiles: [],
@@ -12,6 +14,7 @@ export function createInitialState() {
 export function snapshotState(state) {
   return {
     projectRoot: state.projectRoot,
+    tsConfigPath: state.tsConfigPath,
     openFiles: Array.from(state.openFiles),
     activeFile: state.activeFile,
     analysisRelatedFiles: [...state.analysisRelatedFiles],
