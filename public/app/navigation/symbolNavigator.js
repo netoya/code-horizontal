@@ -111,10 +111,11 @@ export function resolveNodeAtPosition(editor, position, data, sourceFilename) {
 
 export function focusNode(nodeId, { renderRelatedFunctions }) {
   if (!nodeId) return;
-  let block = getNodeBlock(nodeId) || getRootBlock(nodeId);
+  const rootBlock = getRootBlock(nodeId);
+  let block = rootBlock || getNodeBlock(nodeId);
   if (!block) return;
 
-  if (getRootBlock(nodeId)) {
+  if (rootBlock) {
     setSelectedId(nodeId);
     renderRelatedFunctions(nodeId);
   }

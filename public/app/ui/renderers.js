@@ -1,8 +1,8 @@
 import {
   clearNodeIndexes,
   clearRootIndexes,
-  getNodeBlock,
   getLastData,
+  getRootBlock,
   getSelectedId,
   setLastData,
   setNodeBlock,
@@ -14,7 +14,19 @@ import {
 import { focusNode, getNodeForEditorPosition } from "../navigation/symbolNavigator.js";
 
 export function createRenderers({ editorFactory, modelRegistry, monaco }) {
-  let hoveredNodeId = null;
+  let hoveredBlock = null;
+  const rootNodeIds = new Set();
+  const detailNodeIds = new Set();
+  const detailBlocksById = new Map();
+
+  window.addEventListener("blur", () => {
+    setDefinitionHoverBlock(null);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      setDefinitionHoverBlock(null);
+    }
+  });
 
   function syncBlockBorder(block) {
     if (!block) return;
@@ -29,48 +41,82 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
     block.style.borderColor = "transparent";
   }
 
-  function setDefinitionHover(nodeId) {
-    if (hoveredNodeId === nodeId) return;
+  function setDefinitionHoverBlock(block) {
+    if (hoveredBlock === block) return;
 
-    if (hoveredNodeId) {
-      const prevBlock = getNodeBlock(hoveredNodeId);
-      if (prevBlock) {
-        prevBlock.dataset.definitionHover = "0";
-        syncBlockBorder(prevBlock);
-      }
+    if (hoveredBlock) {
+      hoveredBlock.dataset.definitionHover = "0";
+      syncBlockBorder(hoveredBlock);
     }
 
-    hoveredNodeId = nodeId || null;
+    hoveredBlock = block || null;
 
-    if (hoveredNodeId) {
-      const nextBlock = getNodeBlock(hoveredNodeId);
-      if (nextBlock) {
-        nextBlock.dataset.definitionHover = "1";
-        syncBlockBorder(nextBlock);
-      }
+    if (hoveredBlock) {
+      hoveredBlock.dataset.definitionHover = "1";
+      syncBlockBorder(hoveredBlock);
     }
   }
 
-  function navigateEditorToPanel(editor, position, sourceFilename) {
+  function getTargetNodeIdForColumn(editor, position, sourceFilename, targetColumn) {
+    if (!targetColumn) return null;
     const nodeId = getNodeForEditorPosition(editor, position, sourceFilename);
+    if (!nodeId) return null;
+    if (targetColumn === "roots") {
+      return rootNodeIds.has(nodeId) ? nodeId : null;
+    }
+    if (targetColumn === "details") {
+      return detailNodeIds.has(nodeId) ? nodeId : null;
+    }
+    return null;
+  }
+
+  function getTargetBlockForColumn(nodeId, targetColumn) {
+    if (!nodeId || !targetColumn) return null;
+    if (targetColumn === "roots") {
+      return getRootBlock(nodeId);
+    }
+    if (targetColumn === "details") {
+      return detailBlocksById.get(nodeId) || null;
+    }
+    return null;
+  }
+
+  function navigateEditorToPanel(editor, position, sourceFilename, targetColumn) {
+    const nodeId = getTargetNodeIdForColumn(
+      editor,
+      position,
+      sourceFilename,
+      targetColumn,
+    );
     if (!nodeId) return false;
     focusNode(nodeId, { renderRelatedFunctions });
     return true;
   }
 
-  function attachDefinitionTracking(editor, sourceFilename, withNavigation = false) {
+  function attachDefinitionTracking(
+    editor,
+    sourceFilename,
+    targetColumn,
+    withNavigation = false,
+  ) {
     editor.onDidChangeCursorPosition((event) => {
       const pos = event && event.position;
       if (!pos) {
-        setDefinitionHover(null);
+        setDefinitionHoverBlock(null);
         return;
       }
-      const nodeId = getNodeForEditorPosition(editor, pos, sourceFilename);
-      setDefinitionHover(nodeId);
+      const nodeId = getTargetNodeIdForColumn(
+        editor,
+        pos,
+        sourceFilename,
+        targetColumn,
+      );
+      const block = getTargetBlockForColumn(nodeId, targetColumn);
+      setDefinitionHoverBlock(block);
     });
 
     editor.onDidBlurEditorText(() => {
-      setDefinitionHover(null);
+      setDefinitionHoverBlock(null);
     });
 
     if (!withNavigation) return;
@@ -84,7 +130,12 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
         !!browserEvent && (browserEvent.ctrlKey || browserEvent.metaKey);
       if (!isDefinitionClick) return;
 
-      const handled = navigateEditorToPanel(editor, pos, sourceFilename);
+      const handled = navigateEditorToPanel(
+        editor,
+        pos,
+        sourceFilename,
+        targetColumn,
+      );
       if (handled && typeof browserEvent.preventDefault === "function") {
         browserEvent.preventDefault();
       }
@@ -99,7 +150,12 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
       run: () => {
         const pos = editor.getPosition();
         if (!pos) return null;
-        const handled = navigateEditorToPanel(editor, pos, sourceFilename);
+        const handled = navigateEditorToPanel(
+          editor,
+          pos,
+          sourceFilename,
+          targetColumn,
+        );
         if (!handled) {
           editor.trigger("keyboard", "editor.action.revealDefinition", {});
         }
@@ -111,6 +167,8 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
   function renderRelatedFunctions(selectedRootId) {
     const details = document.getElementById("detailsContent");
     details.innerHTML = "";
+    detailNodeIds.clear();
+    detailBlocksById.clear();
 
     const lastData = getLastData();
     if (!lastData) return;
@@ -138,11 +196,13 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
         endLine: fn.endLine,
         fnName: fn.name,
         onEditorReady: (editor) => {
-          attachDefinitionTracking(editor, filename, false);
+          attachDefinitionTracking(editor, filename, null, false);
           setNodeEditor(edge.to, editor);
         },
       });
       setNodeBlock(edge.to, block);
+      detailNodeIds.add(edge.to);
+      detailBlocksById.set(edge.to, block);
       details.appendChild(
         block,
       );
@@ -158,7 +218,10 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
     modelRegistry.refreshTypeLibraries(data);
     clearRootIndexes();
     clearNodeIndexes();
-    setDefinitionHover(null);
+    rootNodeIds.clear();
+    detailNodeIds.clear();
+    detailBlocksById.clear();
+    setDefinitionHoverBlock(null);
 
     const mainCode = document.getElementById("mainCode");
     editorFactory.disposeEditors();
@@ -170,7 +233,7 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
         readOnly: false,
         useFileModel: true,
         onEditorReady: (editor) => {
-          attachDefinitionTracking(editor, data.mainFile.path, true);
+          attachDefinitionTracking(editor, data.mainFile.path, "roots", true);
         },
       }),
     );
@@ -193,7 +256,7 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
         endLine: fn.endLine,
         fnName: fn.name,
         onEditorReady: (editor) => {
-          attachDefinitionTracking(editor, filename, false);
+          attachDefinitionTracking(editor, filename, "details", false);
           setRootEditor(id, editor);
           setNodeEditor(id, editor);
         },
@@ -207,6 +270,7 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
 
       setRootBlock(id, block);
       setNodeBlock(id, block);
+      rootNodeIds.add(id);
       container.appendChild(block);
     });
 
