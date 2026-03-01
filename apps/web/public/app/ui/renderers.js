@@ -3,7 +3,9 @@ import {
   clearRootIndexes,
   getLastData,
   getRootBlock,
+  getRootEditor,
   getSelectedId,
+  getNodeEditor,
   setLastData,
   setNodeBlock,
   setNodeEditor,
@@ -13,7 +15,13 @@ import {
 } from "../state/store.js";
 import { focusNode, getNodeForEditorPosition } from "../navigation/symbolNavigator.js";
 
-export function createRenderers({ editorFactory, modelRegistry, monaco }) {
+export function createRenderers({
+  editorFactory,
+  modelRegistry,
+  monaco,
+  analyzeFromFile,
+  onVisibleFilesChanged,
+}) {
   let hoveredBlock = null;
   const rootNodeIds = new Set();
   const detailNodeIds = new Set();
@@ -200,6 +208,10 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
           setNodeEditor(edge.to, editor);
         },
       });
+      block.style.cursor = "pointer";
+      block.addEventListener("click", () => {
+        void drillDownFromNode(edge.to, nodes);
+      });
       setNodeBlock(edge.to, block);
       detailNodeIds.add(edge.to);
       detailBlocksById.set(edge.to, block);
@@ -207,12 +219,128 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
         block,
       );
     });
+    publishVisibleFiles();
+  }
+
+  function mergeGraphData(currentData, nextGraph) {
+    if (!currentData) return nextGraph;
+    if (!nextGraph) return currentData;
+
+    const mergedNodes = {
+      ...(currentData.nodes || {}),
+      ...(nextGraph.nodes || {}),
+    };
+
+    const mergedEdges = [];
+    const edgeKeys = new Set();
+    const allEdges = [...(currentData.edges || []), ...(nextGraph.edges || [])];
+    allEdges.forEach((edge) => {
+      const key = `${edge.from}=>${edge.to}:${edge.kind || "call"}`;
+      if (edgeKeys.has(key)) return;
+      edgeKeys.add(key);
+      mergedEdges.push(edge);
+    });
+
+    return {
+      ...currentData,
+      nodes: mergedNodes,
+      edges: mergedEdges,
+      includeCode:
+        typeof currentData.includeCode === "boolean"
+          ? currentData.includeCode
+          : nextGraph.includeCode,
+    };
+  }
+
+  async function drillDownFromNode(nodeId, nodes) {
+    const node = nodes[nodeId];
+    if (!node || !node.file || typeof analyzeFromFile !== "function") {
+      if (nodeId) {
+        setSelectedId(nodeId);
+        renderRelatedFunctions(nodeId);
+      }
+      return;
+    }
+
+    try {
+      const payload = await analyzeFromFile(node.file, nodeId);
+      if (payload && payload.graph) {
+        const merged = mergeGraphData(getLastData(), payload.graph);
+        const nextSelectedId = payload.selectedNodeId || nodeId;
+        const hasOutgoingEdges = (merged.edges || []).some(
+          (edge) => edge.from === nextSelectedId,
+        );
+
+        setLastData(merged);
+        setSelectedId(nextSelectedId);
+        if (hasOutgoingEdges) {
+          renderRelatedFunctions(nextSelectedId);
+        } else if (rootNodeIds.has(nextSelectedId)) {
+          // For panel 2 selections with no outgoing references, clear panel 3.
+          renderRelatedFunctions(nextSelectedId);
+        }
+        return;
+      }
+    } catch (error) {
+      console.error(error);
+    }
+
+    setSelectedId(nodeId);
+    renderRelatedFunctions(nodeId);
+  }
+
+  function publishVisibleFiles() {
+    if (typeof onVisibleFilesChanged !== "function") return;
+    const files = new Set();
+    const lastData = getLastData();
+    if (lastData?.mainFile?.path) {
+      files.add(lastData.mainFile.path);
+    }
+
+    const nodes = lastData?.nodes || {};
+    rootNodeIds.forEach((id) => {
+      const node = nodes[id];
+      if (node?.file) files.add(node.file);
+    });
+    detailNodeIds.forEach((id) => {
+      const node = nodes[id];
+      if (node?.file) files.add(node.file);
+    });
+
+    onVisibleFilesChanged(Array.from(files));
+  }
+
+  function applyBlocksUpdate(graph) {
+    if (!graph || !graph.nodes) return;
+    const mergedData = mergeGraphData(getLastData(), graph);
+    setLastData(mergedData);
+
+    Object.entries(graph.nodes).forEach(([id, node]) => {
+      const editor = getNodeEditor(id) || getRootEditor(id);
+      if (!editor || typeof node.code !== "string") return;
+      if (editor.getValue() === node.code) return;
+      editor.setValue(node.code);
+    });
+
+    const selectedId = getSelectedId();
+    if (selectedId && mergedData.nodes?.[selectedId]) {
+      const hasOutgoingEdges = (mergedData.edges || []).some(
+        (edge) => edge.from === selectedId,
+      );
+      if (hasOutgoingEdges) {
+        renderRelatedFunctions(selectedId);
+      }
+    }
+
+    publishVisibleFiles();
   }
 
   function renderPayload(data) {
     if (!data || !data.mainFile || !data.mainFile.path) return;
 
-    setLastData(data);
+    const previousData = getLastData();
+    const mergedData = mergeGraphData(previousData, data);
+    setLastData(mergedData);
     const activeState = editorFactory.captureActiveEditorState();
 
     modelRegistry.refreshTypeLibraries(data);
@@ -241,7 +369,7 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
     const container = document.getElementById("functions");
     container.innerHTML = "";
 
-    const nodes = data.nodes || {};
+    const nodes = mergedData.nodes || {};
     const roots = data.roots || [];
 
     roots.forEach((id) => {
@@ -264,8 +392,7 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
 
       block.style.cursor = "pointer";
       block.addEventListener("click", () => {
-        setSelectedId(id);
-        renderRelatedFunctions(id);
+        void drillDownFromNode(id, nodes);
       });
 
       setRootBlock(id, block);
@@ -276,16 +403,23 @@ export function createRenderers({ editorFactory, modelRegistry, monaco }) {
 
     const selectedId = getSelectedId();
     if (selectedId && nodes[selectedId]) {
-      renderRelatedFunctions(selectedId);
+      const hasOutgoingEdges = (mergedData.edges || []).some(
+        (edge) => edge.from === selectedId,
+      );
+      if (hasOutgoingEdges) {
+        renderRelatedFunctions(selectedId);
+      }
     }
 
     if (activeState) {
       editorFactory.restoreEditorState(activeState);
     }
+    publishVisibleFiles();
   }
 
   return {
     renderPayload,
     renderRelatedFunctions,
+    applyBlocksUpdate,
   };
 }

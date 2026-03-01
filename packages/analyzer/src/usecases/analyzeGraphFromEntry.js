@@ -8,7 +8,11 @@ import {
 } from "../config.js";
 import { runAnalysis } from "../runAnalysis.js";
 
-export function createAnalyzeGraphFromEntryUseCase({ project, defaults = {} }) {
+export function createAnalyzeGraphFromEntryUseCase({
+  project,
+  projectGraphStore,
+  defaults = {},
+}) {
   function resetProject() {
     project.getSourceFiles().forEach((sourceFile) => project.removeSourceFile(sourceFile));
   }
@@ -42,8 +46,20 @@ export function createAnalyzeGraphFromEntryUseCase({ project, defaults = {} }) {
       defaults.allowedPathSegments ?? DEFAULT_ALLOWED_PATH_SEGMENTS,
     enabledExtractors = defaults.enabledExtractors ?? DEFAULT_ENABLED_EXTRACTORS,
     cwd = defaults.cwd ?? process.cwd(),
+    forceRefresh = false,
   } = {}) {
     const resolvedEntryFile = getEntryFile({ cwd, entryFile });
+    const shouldUseCached =
+      !forceRefresh && projectGraphStore.hasEntrypoint(resolvedEntryFile);
+
+    if (shouldUseCached) {
+      return {
+        result: projectGraphStore.getEntrypointGraph(resolvedEntryFile),
+        relatedFiles: projectGraphStore.getEntrypointRelatedFiles(
+          resolvedEntryFile,
+        ),
+      };
+    }
 
     resetProject();
 
@@ -60,13 +76,21 @@ export function createAnalyzeGraphFromEntryUseCase({ project, defaults = {} }) {
     };
 
     const graph = runAnalysis(project, resolvedEntryFile, graphConfig);
+    const mainFile = {
+      path: resolvedEntryFile,
+      ...(includeCode ? { code: mainCode } : {}),
+    };
+
+    projectGraphStore.mergeGraph({
+      entryFile: resolvedEntryFile,
+      mainFile,
+      graph,
+      relatedFiles,
+    });
 
     return {
       result: {
-        mainFile: {
-          path: resolvedEntryFile,
-          ...(includeCode ? { code: mainCode } : {}),
-        },
+        mainFile,
         ...graph,
       },
       relatedFiles,

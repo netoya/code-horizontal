@@ -22,13 +22,85 @@ const server = app.listen(3000, () => {
 const wss = new WebSocketServer({ server });
 const projectManager = createProjectManager();
 const saveFileContent = createSaveFileContentUseCase();
+const projectRoot = path.resolve(".");
+const clientVisibleFiles = new WeakMap();
+let lastChangedFilePath = null;
 
-function broadcastGraph(payload) {
-  const json = JSON.stringify(payload);
-  wss.clients.forEach((client) => {
-    if (client.readyState === 1) {
-      client.send(json);
+function resolveAllowedPath(filePath) {
+  if (!filePath || typeof filePath !== "string") return null;
+  const absPath = path.resolve(filePath);
+  if (!absPath.startsWith(projectRoot)) return null;
+  return absPath;
+}
+
+function pickNodesForFiles(graph, targetFiles) {
+  const selectedNodes = {};
+  Object.entries(graph.nodes || {}).forEach(([id, node]) => {
+    if (targetFiles.has(node.file)) {
+      selectedNodes[id] = node;
     }
+  });
+  return selectedNodes;
+}
+
+function filterGraphForFiles(graph, targetFiles) {
+  if (!graph || !targetFiles || targetFiles.size === 0) return null;
+
+  const nodes = pickNodesForFiles(graph, targetFiles);
+  const selectedNodeIds = new Set(Object.keys(nodes));
+  if (selectedNodeIds.size === 0) return null;
+
+  const edges = (graph.edges || []).filter(
+    (edge) => selectedNodeIds.has(edge.from) || selectedNodeIds.has(edge.to),
+  );
+  const roots = (graph.roots || []).filter((id) => selectedNodeIds.has(id));
+  const includeMainFile =
+    graph.mainFile && targetFiles.has(graph.mainFile.path) ? graph.mainFile : null;
+
+  return {
+    ...(includeMainFile ? { mainFile: includeMainFile } : {}),
+    nodes,
+    edges,
+    roots,
+    includeCode: graph.includeCode,
+  };
+}
+
+function sendFullGraph(client, graph) {
+  client.send(
+    JSON.stringify({
+      type: "graph.full",
+      graph,
+    }),
+  );
+}
+
+function broadcastGraphUpdate(graph, changedFilePath) {
+  wss.clients.forEach((client) => {
+    if (client.readyState !== 1) return;
+
+    const visibleFiles = clientVisibleFiles.get(client) ?? new Set();
+    if (visibleFiles.size === 0) return;
+
+    const targetFiles =
+      changedFilePath && visibleFiles.has(changedFilePath)
+        ? new Set([changedFilePath])
+        : !changedFilePath
+          ? visibleFiles
+          : new Set();
+
+    if (targetFiles.size === 0) return;
+
+    const filteredGraph = filterGraphForFiles(graph, targetFiles);
+    if (!filteredGraph) return;
+
+    client.send(
+      JSON.stringify({
+        type: "blocks.update",
+        graph: filteredGraph,
+        changedFilePath: changedFilePath ?? null,
+      }),
+    );
   });
 }
 
@@ -58,12 +130,17 @@ function applyWatchSet(paths) {
 }
 
 projectManager.subscribe((event) => {
+  if (event.type === "file.changed") {
+    lastChangedFilePath = event.path || null;
+  }
+
   if (event.type === "watchset.updated") {
     applyWatchSet(event.paths);
   }
 
   if (event.type === "graph.updated") {
-    broadcastGraph(event.graph);
+    broadcastGraphUpdate(event.graph, lastChangedFilePath);
+    lastChangedFilePath = null;
   }
 
   if (event.type === "analysis.failed") {
@@ -74,16 +151,34 @@ projectManager.subscribe((event) => {
 projectManager.reanalyzeFromEntry();
 
 wss.on("connection", (ws) => {
+  clientVisibleFiles.set(ws, new Set());
+
+  ws.on("message", (raw) => {
+    try {
+      const message = JSON.parse(raw.toString());
+      if (message?.type !== "visible-files" || !Array.isArray(message.files)) {
+        return;
+      }
+
+      const visibleSet = new Set(
+        message.files.filter((filePath) => typeof filePath === "string"),
+      );
+      clientVisibleFiles.set(ws, visibleSet);
+    } catch {
+      // Ignore malformed client messages.
+    }
+  });
+
   const state = projectManager.getState();
 
   if (state.lastGraph) {
-    ws.send(JSON.stringify(state.lastGraph));
+    sendFullGraph(ws, state.lastGraph);
     return;
   }
 
   const output = projectManager.reanalyzeFromEntry();
   if (output && output.result) {
-    ws.send(JSON.stringify(output.result));
+    sendFullGraph(ws, output.result);
   }
 });
 
@@ -91,4 +186,19 @@ app.post("/save", (req, res) => {
   const { path: filePath, content, startLine, endLine } = req.body || {};
   const response = saveFileContent({ filePath, content, startLine, endLine });
   return res.status(response.status).json(response.body);
+});
+
+app.post("/analyze/from-file", (req, res) => {
+  const { path: filePath, nodeId } = req.body || {};
+  const allowedPath = resolveAllowedPath(filePath);
+  if (!allowedPath) {
+    return res.status(400).json({ error: "Path not allowed" });
+  }
+
+  const output = projectManager.reanalyzeFromFile({ path: allowedPath });
+  if (!output || !output.result) {
+    return res.status(500).json({ error: "Analyze failed" });
+  }
+
+  return res.json({ graph: output.result, selectedNodeId: nodeId || null });
 });

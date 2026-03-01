@@ -13,12 +13,28 @@ function isPayload(data) {
   return true;
 }
 
-export function createWsClient({ url, onPayload, onError }) {
+function isEnvelope(data) {
+  return data && typeof data === "object" && typeof data.type === "string";
+}
+
+export function createWsClient({ url, onPayload, onBlocksUpdate, onError }) {
   const ws = new WebSocket(url);
 
   ws.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
+      if (isEnvelope(data)) {
+        if (data.type === "graph.full" && isPayload(data.graph)) {
+          onPayload(data.graph);
+          return;
+        }
+        if (data.type === "blocks.update" && isPayload(data.graph)) {
+          if (typeof onBlocksUpdate === "function") {
+            onBlocksUpdate(data.graph, data.changedFilePath || null);
+          }
+          return;
+        }
+      }
       if (!isPayload(data)) return;
       onPayload(data);
     } catch (err) {
@@ -30,5 +46,11 @@ export function createWsClient({ url, onPayload, onError }) {
     if (onError) onError(event);
   };
 
-  return ws;
+  return {
+    socket: ws,
+    send: (message) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify(message));
+    },
+  };
 }

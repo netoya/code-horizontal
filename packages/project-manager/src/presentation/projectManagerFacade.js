@@ -31,8 +31,41 @@ export function createProjectManager({ analyzer } = {}) {
     return reanalyzeGraphFromEntry();
   }
 
+  function reanalyzeFromFile({ path }) {
+    if (!path) return null;
+    state.activeFile = path;
+    state.openFiles.add(path);
+    return reanalyzeGraphFromEntry({
+      entryFile: path,
+      forceRefresh: true,
+      emitGraphUpdated: false,
+      persistAsMainSnapshot: false,
+    });
+  }
+
   function getState() {
     return snapshotState(state);
+  }
+
+  function getProjectGraph() {
+    if (typeof analyzerPort.getProjectGraph !== "function") {
+      return null;
+    }
+    return analyzerPort.getProjectGraph();
+  }
+
+  function getFileGraph({ path }) {
+    if (!path || typeof analyzerPort.getFileGraph !== "function") {
+      return null;
+    }
+    return analyzerPort.getFileGraph(path);
+  }
+
+  function hasFileInfo({ path }) {
+    if (!path || typeof analyzerPort.hasFileInfo !== "function") {
+      return false;
+    }
+    return analyzerPort.hasFileInfo(path);
   }
 
   return {
@@ -40,10 +73,14 @@ export function createProjectManager({ analyzer } = {}) {
     closeFile,
     setActiveFile,
     reanalyzeFromEntry,
+    reanalyzeFromFile,
     // Backward-compatible alias.
     reanalyze: reanalyzeFromEntry,
     onExternalFileChanged,
     getState,
+    getProjectGraph,
+    getFileGraph,
+    hasFileInfo,
     subscribe,
   };
 }

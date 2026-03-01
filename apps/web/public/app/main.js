@@ -3,6 +3,7 @@ import { createEditorFactory } from "./editors/editorFactory.js";
 import { createModelRegistry } from "./monaco/modelRegistry.js";
 import { initMonaco } from "./monaco/runtime.js";
 import { createWsClient } from "./services/wsClient.js";
+import { analyzeFromFile } from "./services/analyzeClient.js";
 import { saveToServer } from "./services/saveClient.js";
 import { consumePendingData, isMonacoReady, setMonacoReady, setPendingData } from "./state/store.js";
 import { createRenderers } from "./ui/renderers.js";
@@ -10,8 +11,12 @@ import { createRenderers } from "./ui/renderers.js";
 async function bootstrap() {
   /** @type {(data: any) => void | null} */
   let renderPayloadHandler = null;
+  /** @type {(data: any, changedFilePath: string | null) => void | null} */
+  let applyBlocksUpdateHandler = null;
+  /** @type {{ send: (message: any) => void } | null} */
+  let wsClient = null;
 
-  createWsClient({
+  wsClient = createWsClient({
     url: "ws://localhost:3000",
     onPayload: (data) => {
       if (!isMonacoReady()) {
@@ -22,6 +27,12 @@ async function bootstrap() {
         renderPayloadHandler(data);
       }
     },
+    onBlocksUpdate: (graph, changedFilePath) => {
+      if (!isMonacoReady()) return;
+      if (typeof applyBlocksUpdateHandler === "function") {
+        applyBlocksUpdateHandler(graph, changedFilePath);
+      }
+    },
     onError: (err) => {
       console.error("WebSocket error", err);
     },
@@ -30,8 +41,21 @@ async function bootstrap() {
   const monaco = await initMonaco();
   const modelRegistry = createModelRegistry(monaco);
   const editorFactory = createEditorFactory({ monaco, modelRegistry });
-  const renderers = createRenderers({ editorFactory, modelRegistry, monaco });
+  const renderers = createRenderers({
+    editorFactory,
+    modelRegistry,
+    monaco,
+    analyzeFromFile,
+    onVisibleFilesChanged: (files) => {
+      if (!wsClient) return;
+      wsClient.send({
+        type: "visible-files",
+        files,
+      });
+    },
+  });
   renderPayloadHandler = renderers.renderPayload;
+  applyBlocksUpdateHandler = renderers.applyBlocksUpdate;
 
   setMonacoReady(true);
 
