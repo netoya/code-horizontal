@@ -1,0 +1,11 @@
+{
+  "name": "@code-horizontal-editor/analyzer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ts-morph": "^20.0.0"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  }
+}

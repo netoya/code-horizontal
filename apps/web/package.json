@@ -1,0 +1,16 @@
+{
+  "name": "@code-horizontal-editor/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@code-horizontal-editor/project-manager": "file:../../packages/project-manager",
+    "chokidar": "^3.5.3",
+    "express": "^4.18.2",
+    "monaco-editor": "^0.55.1",
+    "ws": "^8.14.2"
+  }
+}

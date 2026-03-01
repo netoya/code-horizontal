@@ -1,0 +1,11 @@
+{
+  "name": "@code-horizontal-editor/project-manager",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@code-horizontal-editor/analyzer": "file:../analyzer"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  }
+}

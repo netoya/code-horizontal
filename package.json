@@ -1,11 +1,13 @@
 {
-  "name": "cascade-poc",
+  "name": "code-horizontal-editor",
+  "private": true,
   "type": "module",
-  "dependencies": {
-    "chokidar": "^3.5.3",
-    "express": "^4.18.2",
-    "monaco-editor": "^0.55.1",
-    "ts-morph": "^20.0.0",
-    "ws": "^8.14.2"
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @code-horizontal-editor/web",
+    "start": "npm run start -w @code-horizontal-editor/web"
   }
 }
