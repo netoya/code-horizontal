@@ -26,6 +26,94 @@ export function createRenderers({
   const rootNodeIds = new Set();
   const detailNodeIds = new Set();
   const detailBlocksById = new Map();
+  const panelContentByLevel = new Map();
+  const panelNodeIdsByLevel = new Map();
+  const selectedNodeByLevel = new Map();
+
+  function setPanelNodes(level, nodeIds) {
+    panelNodeIdsByLevel.set(level, new Set(nodeIds));
+  }
+
+  function getPanelNodeIds(level) {
+    if (!panelNodeIdsByLevel.has(level)) {
+      panelNodeIdsByLevel.set(level, new Set());
+    }
+    return panelNodeIdsByLevel.get(level);
+  }
+
+  function registerBasePanels() {
+    const rootsContent = document.getElementById("functions");
+    const detailsContent = document.getElementById("detailsContent");
+    if (rootsContent) panelContentByLevel.set(1, rootsContent);
+    if (detailsContent) panelContentByLevel.set(2, detailsContent);
+    setPanelNodes(1, []);
+    setPanelNodes(2, []);
+  }
+
+  function getMaxLevel() {
+    let max = 0;
+    panelContentByLevel.forEach((_, level) => {
+      if (level > max) max = level;
+    });
+    return max;
+  }
+
+  function createDepthPanel(level) {
+    const panel = document.createElement("div");
+    panel.className = "depth-panel";
+    panel.style.width = "33.3333vw";
+    panel.style.minWidth = "650px";
+    panel.style.padding = "20px";
+    panel.style.overflow = "auto";
+    panel.style.height = "100vh";
+    panel.style.boxSizing = "border-box";
+    panel.style.background = "#141414";
+    panel.style.color = "#fff";
+    panel.style.borderLeft = "1px solid #222";
+
+    const title = document.createElement("h3");
+    title.textContent = `Depth ${level + 1}`;
+    panel.appendChild(title);
+
+    const content = document.createElement("div");
+    content.id = `depthContent${level}`;
+    panel.appendChild(content);
+
+    document.body.appendChild(panel);
+    panelContentByLevel.set(level, content);
+    setPanelNodes(level, []);
+
+    const parentSelected = selectedNodeByLevel.get(level - 1);
+    if (parentSelected) {
+      renderRelatedFunctionsIntoLevel(parentSelected, level);
+    }
+
+    publishVisibleFiles();
+  }
+
+  function addDepthPanel() {
+    const nextLevel = getMaxLevel() + 1;
+    createDepthPanel(nextLevel);
+  }
+
+  function clearPanelsFromLevel(startLevel) {
+    for (let level = startLevel; level <= getMaxLevel(); level += 1) {
+      const content = panelContentByLevel.get(level);
+      if (!content) continue;
+      content.innerHTML = "";
+      setPanelNodes(level, []);
+      if (level === 2) {
+        detailNodeIds.clear();
+        detailBlocksById.clear();
+      }
+    }
+  }
+
+  registerBasePanels();
+  const addPanelButton = document.getElementById("addDepthPanelBtn");
+  if (addPanelButton) {
+    addPanelButton.addEventListener("click", addDepthPanel);
+  }
 
   window.addEventListener("blur", () => {
     setDefinitionHoverBlock(null);
@@ -172,11 +260,15 @@ export function createRenderers({
     });
   }
 
-  function renderRelatedFunctions(selectedRootId) {
-    const details = document.getElementById("detailsContent");
-    details.innerHTML = "";
-    detailNodeIds.clear();
-    detailBlocksById.clear();
+  function renderRelatedFunctionsIntoLevel(selectedRootId, level = 2) {
+    const container = panelContentByLevel.get(level);
+    if (!container) return;
+    container.innerHTML = "";
+    setPanelNodes(level, []);
+    if (level === 2) {
+      detailNodeIds.clear();
+      detailBlocksById.clear();
+    }
 
     const lastData = getLastData();
     if (!lastData) return;
@@ -189,9 +281,12 @@ export function createRenderers({
       const empty = document.createElement("div");
       empty.className = "breadcrumb";
       empty.textContent = "No related functions found.";
-      details.appendChild(empty);
+      container.appendChild(empty);
       return;
     }
+
+    const levelNodeIds = getPanelNodeIds(level);
+    levelNodeIds.clear();
 
     related.forEach((edge) => {
       const fn = nodes[edge.to];
@@ -210,16 +305,24 @@ export function createRenderers({
       });
       block.style.cursor = "pointer";
       block.addEventListener("click", () => {
-        void drillDownFromNode(edge.to, nodes);
+        void drillDownFromNode(edge.to, level, nodes);
       });
       setNodeBlock(edge.to, block);
-      detailNodeIds.add(edge.to);
-      detailBlocksById.set(edge.to, block);
-      details.appendChild(
+      levelNodeIds.add(edge.to);
+      if (level === 2) {
+        detailNodeIds.add(edge.to);
+        detailBlocksById.set(edge.to, block);
+      }
+      container.appendChild(
         block,
       );
     });
     publishVisibleFiles();
+  }
+
+  function renderRelatedFunctions(selectedRootId) {
+    selectedNodeByLevel.set(1, selectedRootId);
+    renderRelatedFunctionsIntoLevel(selectedRootId, 2);
   }
 
   function mergeGraphData(currentData, nextGraph) {
@@ -252,12 +355,15 @@ export function createRenderers({
     };
   }
 
-  async function drillDownFromNode(nodeId, nodes) {
+  async function drillDownFromNode(nodeId, sourceLevel, nodes) {
     const node = nodes[nodeId];
+    selectedNodeByLevel.set(sourceLevel, nodeId);
+    clearPanelsFromLevel(sourceLevel + 1);
+
     if (!node || !node.file || typeof analyzeFromFile !== "function") {
       if (nodeId) {
         setSelectedId(nodeId);
-        renderRelatedFunctions(nodeId);
+        renderRelatedFunctionsIntoLevel(nodeId, sourceLevel + 1);
       }
       return;
     }
@@ -273,11 +379,12 @@ export function createRenderers({
 
         setLastData(merged);
         setSelectedId(nextSelectedId);
+        selectedNodeByLevel.set(sourceLevel, nextSelectedId);
         if (hasOutgoingEdges) {
-          renderRelatedFunctions(nextSelectedId);
+          renderRelatedFunctionsIntoLevel(nextSelectedId, sourceLevel + 1);
         } else if (rootNodeIds.has(nextSelectedId)) {
           // For panel 2 selections with no outgoing references, clear panel 3.
-          renderRelatedFunctions(nextSelectedId);
+          renderRelatedFunctionsIntoLevel(nextSelectedId, sourceLevel + 1);
         }
         return;
       }
@@ -286,7 +393,7 @@ export function createRenderers({
     }
 
     setSelectedId(nodeId);
-    renderRelatedFunctions(nodeId);
+    renderRelatedFunctionsIntoLevel(nodeId, sourceLevel + 1);
   }
 
   function publishVisibleFiles() {
@@ -302,9 +409,12 @@ export function createRenderers({
       const node = nodes[id];
       if (node?.file) files.add(node.file);
     });
-    detailNodeIds.forEach((id) => {
-      const node = nodes[id];
-      if (node?.file) files.add(node.file);
+    panelNodeIdsByLevel.forEach((ids, level) => {
+      if (level <= 1) return;
+      ids.forEach((id) => {
+        const node = nodes[id];
+        if (node?.file) files.add(node.file);
+      });
     });
 
     onVisibleFilesChanged(Array.from(files));
@@ -324,11 +434,16 @@ export function createRenderers({
 
     const selectedId = getSelectedId();
     if (selectedId && mergedData.nodes?.[selectedId]) {
+      let selectedLevel = null;
+      selectedNodeByLevel.forEach((nodeId, level) => {
+        if (nodeId === selectedId) selectedLevel = level;
+      });
+
       const hasOutgoingEdges = (mergedData.edges || []).some(
         (edge) => edge.from === selectedId,
       );
-      if (hasOutgoingEdges) {
-        renderRelatedFunctions(selectedId);
+      if (hasOutgoingEdges && selectedLevel !== null) {
+        renderRelatedFunctionsIntoLevel(selectedId, selectedLevel + 1);
       }
     }
 
@@ -392,7 +507,7 @@ export function createRenderers({
 
       block.style.cursor = "pointer";
       block.addEventListener("click", () => {
-        void drillDownFromNode(id, nodes);
+        void drillDownFromNode(id, 1, nodes);
       });
 
       setRootBlock(id, block);
@@ -400,14 +515,20 @@ export function createRenderers({
       rootNodeIds.add(id);
       container.appendChild(block);
     });
+    setPanelNodes(1, rootNodeIds);
 
     const selectedId = getSelectedId();
     if (selectedId && nodes[selectedId]) {
+      let selectedLevel = null;
+      selectedNodeByLevel.forEach((nodeId, level) => {
+        if (nodeId === selectedId) selectedLevel = level;
+      });
+
       const hasOutgoingEdges = (mergedData.edges || []).some(
         (edge) => edge.from === selectedId,
       );
-      if (hasOutgoingEdges) {
-        renderRelatedFunctions(selectedId);
+      if (hasOutgoingEdges && selectedLevel !== null) {
+        renderRelatedFunctionsIntoLevel(selectedId, selectedLevel + 1);
       }
     }
 
